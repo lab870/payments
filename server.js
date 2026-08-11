@@ -20,10 +20,12 @@
  * OAuth token helper this file imports.
  */
 const express = require('express');
+const cors = require('cors');
 const Stripe = require('stripe');
 const { getJobberAccessToken } = require('./jobber-auth');
 
 const app = express();
+app.use(cors());
 const stripe = new Stripe(process.env.THE_LAB_STRIPE_SECRET_KEY);
 
 const TEST_PRICES = {
