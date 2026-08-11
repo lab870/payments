@@ -45,14 +45,17 @@ const TEST_PRICES = {
 app.post('/api/create-payment-intent', express.json(), async (req, res) => {
   try {
     const { testId, quantity, contact } = req.body;
-    const test = TEST_PRICES[testId];
-    if (!test) return res.status(400).json({ error: 'Unknown test type' });
+    const ids = String(testId).split('+');
+    const tests = ids.map((id) => TEST_PRICES[id]).filter(Boolean);
+    if (!tests.length) return res.status(400).json({ error: 'Unknown test type' });
     const qty = testId === 'mailin' ? Math.max(1, parseInt(quantity, 10) || 1) : 1;
+    const amountCents = tests.reduce((sum, t) => sum + t.amountCents, 0) * qty;
+    const label = tests.map((t) => t.label).join(' + ');
 
     const intent = await stripe.paymentIntents.create({
-      amount: test.amountCents * qty,
+      amount: amountCents,
       currency: 'usd',
-      description: `${test.label}${qty > 1 ? ` x${qty}` : ''}`,
+      description: `${label}${qty > 1 ? ` x${qty}` : ''}`,
       receipt_email: contact && contact.email,
       // Metadata travels with the PaymentIntent and comes back on the
       // webhook event below, so we can create the Jobber request without
@@ -88,7 +91,7 @@ app.post('/api/webhook', express.raw({ type: 'application/json' }), async (req, 
     const intent = event.data.object;
     const { testId, name, phone, address, date, time } = intent.metadata || {};
     try {
-      await createJobberRequest({ testId, name, phone, address, date, time, email: intent.receipt_email });
+      await createJobberRequest({ testId: String(testId).split('+')[0], name, phone, address, date, time, email: intent.receipt_email, fullLabel: intent.description });
     } catch (err) {
       // Payment already succeeded — log loudly and alert a human rather
       // than losing the booking. Don't fail the webhook response to Stripe.
@@ -102,8 +105,9 @@ app.post('/api/webhook', express.raw({ type: 'application/json' }), async (req, 
 // ---------------------------------------------------------------------
 // 3. Create the request in Lance Dorfi's Jobber account
 // ---------------------------------------------------------------------
-async function createJobberRequest({ testId, name, phone, address, date, time, email }) {
+async function createJobberRequest({ testId, name, phone, address, date, time, email, fullLabel }) {
   const test = TEST_PRICES[testId] || { label: 'Radon test' };
+  const label = fullLabel || test.label;
   const preferred = date ? ` Preferred: ${date}${time ? ` ${time}` : ''}.` : '';
 
   const query = `
@@ -117,7 +121,7 @@ async function createJobberRequest({ testId, name, phone, address, date, time, e
 
   const variables = {
     input: {
-      title: `${test.label} — paid online`,
+      title: `${label} — paid online`,
       // Adjust to match Jobber's current RequestCreateInput schema — verify
       // against Jobber's live GraphQL docs before shipping, fields evolve.
       client: { name, phoneNumber: phone, email },
