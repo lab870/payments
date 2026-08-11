@@ -28,6 +28,11 @@ const app = express();
 app.use(cors());
 const stripe = new Stripe(process.env.THE_LAB_STRIPE_SECRET_KEY);
 
+// Lightweight endpoint the front end pings on page load to wake this
+// service up before the customer reaches payment (avoids Render's free-tier
+// cold-start delay on the real create-payment-intent call).
+app.get('/api/health', (req, res) => res.json({ ok: true }));
+
 const TEST_PRICES = {
   air: { label: 'Certified Radon Air Testing', amountCents: 19500 },
   water: { label: 'Certified Radon Water Test', amountCents: 20000 },
