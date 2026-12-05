@@ -1,9 +1,9 @@
 {
   "name": "the-lab-payment-backend",
-  "version": "1.0.0",
+  "version": "3.0.0",
   "private": true,
   "main": "server.js",
   "engines": { "node": ">=18" },
-  "scripts": { "start": "node server.js" },
+  "scripts": { "start": "node server.js", "test": "node --test test/flow.test.js test/jobber.test.js" },
   "dependencies": { "express": "^4.19.2", "stripe": "^16.2.0", "cors": "^2.8.5" }
 }
