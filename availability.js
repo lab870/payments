@@ -6,11 +6,14 @@
  *   - each appointment lasts 60 minutes
  *   - nothing sooner than 24 hours from now, nothing more than 60 days out
  *   - never on a blocked date (holidays)
- *   - never overlapping something already on the tester's Jobber calendar
+ *   - never overlapping something already on the tester's Jobber calendar, and with 30 minutes of travel time
+ *     kept free either side of it
+ *   - never on a day when the tester is already booked somewhere too far from the customer (see zones.js)
  *   - never a time another customer is in the middle of paying for (held for 20 minutes)
  *
  * Everything here is plain arithmetic on times, so it can be tested without Jobber.
  */
+const { areasCompatible } = require('./zones');
 const TZ = () => process.env.BOOKING_TIMEZONE || 'America/New_York';
 const num = (v, d) => { const n = parseInt(v, 10); return Number.isFinite(n) ? n : d; };
 const hm = (v, d) => { const m = /^(\d{1,2}):(\d{2})$/.exec(String(v || '')); return m ? parseInt(m[1], 10) * 60 + parseInt(m[2], 10) : d; };
@@ -23,7 +26,7 @@ function rules() {
     lastStart: hm(process.env.BOOKING_LAST_START, 16 * 60),
     stepMinutes: Math.max(5, num(process.env.BOOKING_SLOT_MINUTES, 30)),
     durationMinutes: Math.max(15, num(process.env.BOOKING_DURATION_MINUTES, 60)),
-    bufferMinutes: Math.max(0, num(process.env.BOOKING_BUFFER_MINUTES, 0)),
+    bufferMinutes: Math.max(0, num(process.env.BOOKING_BUFFER_MINUTES, 30)),
     minNoticeHours: Math.max(0, num(process.env.BOOKING_MIN_NOTICE_HOURS, 24)),
     maxDays: Math.min(120, Math.max(1, num(process.env.BOOKING_MAX_DAYS, 60))),
     blockedDates: String(process.env.BOOKING_BLOCKED_DATES || '2026-12-25,2027-01-01').split(',').map((s) => s.trim()).filter(Boolean),
@@ -62,9 +65,11 @@ function dayLabel(date) {
 /**
  * busy: [{ start: ms, end: ms }]  things already on the calendar (and times being paid for right now)
  * blockedDays: ['YYYY-MM-DD']     whole days taken out (an all-day event on the tester's calendar)
+ * area: the customer's area       (see zones.js; leave out for no area check)
+ * located: [{ date, area }]       where the tester is already due on which days
  * Returns [{ date, label, slots: [{ start: ISO, end: ISO, label: '9:00 AM' }] }] for every day in the window.
  */
-function buildDays({ now = Date.now(), busy = [], blockedDays = [], r = rules(), days } = {}) {
+function buildDays({ now = Date.now(), busy = [], blockedDays = [], area = null, located = [], r = rules(), days } = {}) {
   const out = [];
   const today = localParts(now, r.timezone).date;
   const earliest = now + r.minNoticeHours * 3600 * 1000;
@@ -74,7 +79,9 @@ function buildDays({ now = Date.now(), busy = [], blockedDays = [], r = rules(),
     const date = addDays(today, i);
     const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
     const slots = [];
-    if (r.weekdays.includes(weekday) && !r.blockedDates.includes(date) && !blockedDays.includes(date)) {
+    // The tester is already due somewhere that day: only offer it to customers near all of those places.
+    const tooFar = !!area && located.some((l) => l.date === date && !areasCompatible(area, l.area));
+    if (!tooFar && r.weekdays.includes(weekday) && !r.blockedDates.includes(date) && !blockedDays.includes(date)) {
       for (let t = r.firstStart; t <= r.lastStart; t += r.stepMinutes) {
         const start = zonedToUtc(date, t, r.timezone).getTime();
         const end = start + r.durationMinutes * 60 * 1000;
@@ -83,7 +90,7 @@ function buildDays({ now = Date.now(), busy = [], blockedDays = [], r = rules(),
         slots.push({ start: new Date(start).toISOString(), end: new Date(end).toISOString(), label: timeLabel(t) });
       }
     }
-    out.push({ date, label: dayLabel(date), slots });
+    out.push({ date, label: dayLabel(date), slots, ...(tooFar ? { otherArea: true } : {}) });
   }
   return out;
 }

@@ -3,9 +3,11 @@ const test = require('node:test');
 const assert = require('node:assert');
 process.env.THE_LAB_STRIPE_WEBHOOK_SECRET = 'whsec_test';
 process.env.ALLOWED_ORIGINS = 'https://lancedorfi.com';
+process.env.BOOKING_BUFFER_MINUTES = '0';   // most tests below are about exact times; the travel gap has its own tests
 process.env.JOBBER_CLIENT_ID = 'cid'; process.env.JOBBER_CLIENT_SECRET = 'csecret'; process.env.JOBBER_REFRESH_TOKEN = 'rtoken';
 const { createApp, priceOrder } = require('../server');
 const { buildDays, slotIsOpen, zonedToUtc, rules } = require('../availability');
+const { areaForZip, areasCompatible } = require('../zones');
 
 // Saturday 5 Dec 2026, 11:00 AM Eastern
 const NOW = Date.parse('2026-12-05T16:00:00Z');
@@ -89,6 +91,60 @@ test('appointment times: clocks changing in March are handled', () => {
   assert.equal(slotIsOpen('2027-03-15T13:10:00.000Z', { now: march, r: rules() }), null);              // not a time we offer
 });
 
+test('travel time: 30 minutes are kept free either side of anything on the calendar, unless set otherwise', () => {
+  const saved = process.env.BOOKING_BUFFER_MINUTES; delete process.env.BOOKING_BUFFER_MINUTES;
+  try {
+    assert.equal(rules().bufferMinutes, 30);
+    const busy = [{ start: Date.parse(at('2026-12-08', '11:00')), end: Date.parse(at('2026-12-08', '12:00')) }];
+    const tue = buildDays({ now: NOW, busy, r: rules() }).find((d) => d.date === '2026-12-08').slots.map((s) => s.label);
+    assert.deepEqual(tue.slice(0, 4), ['9:00 AM', '9:30 AM', '12:30 PM', '1:00 PM']);     // 9:30-10:30 leaves 30 minutes before 11:00; 10:00 would not
+  } finally { process.env.BOOKING_BUFFER_MINUTES = saved; }
+});
+
+test('areas: ZIP codes land in the right area, and only sensible pairs share a day', () => {
+  assert.equal(areaForZip('10701'), 'lower-westchester');      // Yonkers
+  assert.equal(areaForZip('10601'), 'lower-westchester');      // White Plains
+  assert.equal(areaForZip('10576'), 'upper-westchester');      // Pound Ridge
+  assert.equal(areaForZip('10512'), 'upper-westchester');      // Carmel (Putnam)
+  assert.equal(areaForZip('06830'), 'lower-fairfield');        // Greenwich
+  assert.equal(areaForZip('06840'), 'lower-fairfield');        // New Canaan
+  assert.equal(areaForZip('06604'), 'east-fairfield');         // Bridgeport
+  assert.equal(areaForZip('06484'), 'east-fairfield');         // Shelton
+  assert.equal(areaForZip('06810'), 'upper-fairfield');        // Danbury
+  assert.equal(areaForZip('06470'), 'upper-fairfield');        // Newtown
+  assert.equal(areaForZip('06784'), 'upper-fairfield');        // Sherman
+  assert.equal(areaForZip('12572'), 'hudson-valley');          // Rhinebeck
+  assert.equal(areaForZip('10960'), 'rockland');               // Nyack
+  assert.equal(areaForZip('06759'), 'litchfield');             // Litchfield
+  assert.equal(areaForZip('90210'), null); assert.equal(areaForZip(''), null); assert.equal(areaForZip('1057'), null);
+  assert.equal(areasCompatible('hudson-valley', 'lower-fairfield'), false);         // Rhinebeck and Greenwich: not in one day
+  assert.equal(areasCompatible('lower-fairfield', 'hudson-valley'), false);
+  assert.equal(areasCompatible('hudson-valley', 'upper-westchester'), true);
+  assert.equal(areasCompatible('lower-westchester', 'east-fairfield'), false);      // Yonkers and Bridgeport
+  assert.equal(areasCompatible('lower-westchester', 'upper-fairfield'), false);     // Yonkers and Danbury
+  assert.equal(areasCompatible('upper-westchester', 'east-fairfield'), false);      // Peekskill and Stratford
+  assert.equal(areasCompatible('lower-westchester', 'lower-fairfield'), true);      // Rye and Greenwich
+  assert.equal(areasCompatible('upper-westchester', 'upper-fairfield'), true);      // North Salem and Ridgefield
+  assert.equal(areasCompatible('lower-fairfield', 'lower-fairfield'), true);
+  assert.equal(areasCompatible(null, 'east-fairfield'), true);                       // somewhere unknown never rules a day out
+});
+
+test('areas: a day the tester is already due far away is not offered; nearby and empty days are', () => {
+  const located = [{ date: '2026-12-08', area: 'hudson-valley' }, { date: '2026-12-09', area: 'lower-westchester' }, { date: '2026-12-10', area: 'lower-fairfield' }, { date: '2026-12-10', area: 'east-fairfield' }];
+  const days = (area) => Object.fromEntries(buildDays({ now: NOW, located, area, r: rules() }).map((d) => [d.date, d]));
+  const greenwich = days('lower-fairfield');
+  assert.equal(greenwich['2026-12-08'].slots.length, 0); assert.equal(greenwich['2026-12-08'].otherArea, true);    // Rhinebeck day
+  assert.equal(greenwich['2026-12-09'].slots.length, 15);                                                         // southern Westchester day: neighbours
+  assert.equal(greenwich['2026-12-10'].slots.length, 15);
+  assert.equal(greenwich['2026-12-11'].slots.length, 15); assert.equal(greenwich['2026-12-11'].otherArea, undefined);   // empty day
+  const yonkers = days('lower-westchester');
+  assert.equal(yonkers['2026-12-08'].slots.length, 0);
+  assert.equal(yonkers['2026-12-10'].slots.length, 0);                    // near Greenwich but not near Bridgeport: must be near everything that day
+  const bedford = days('upper-westchester');
+  assert.equal(bedford['2026-12-08'].slots.length, 15);                   // Dutchess day is fine from northern Westchester
+  assert.equal(days(null)['2026-12-08'].slots.length, 15);                // no ZIP given: nothing is ruled out
+});
+
 test('the website gets the free times from the tester\'s calendar', async () => {
   const asked = [];
   const { server, get } = await start({ stripe: fakeStripe(), calendar: async (from, to) => { asked.push([from, to]); return { busy: [{ start: Date.parse(at('2026-12-08', '09:00')), end: Date.parse(at('2026-12-08', '17:00')) }], allDayEvents: [at('2026-12-09', '00:00')] }; } });
@@ -128,6 +184,8 @@ test('paid booking reaches Jobber once: client, address, line items and the appo
     assert.equal(body.amountCents, 39500);
     assert.equal(body.slotLabel, 'Tuesday, December 8, 2026 at 9:00 AM (Eastern)');
     assert.equal(stripe.store.get(id).amount, 39500);
+    assert.deepEqual(stripe.store.get(id).payment_method_types, ['card']);   // cards only
+    assert.equal(stripe.store.get(id).automatic_payment_methods, undefined);
     assert.equal(stripe.store.get(id).metadata.name, 'Pat Example');
     assert.equal(stripe.store.get(id).metadata.slotStart, SLOT);
     assert.equal(calls.length, 0);                                           // nothing in Jobber before payment
@@ -171,6 +229,31 @@ test('a time one customer is paying for is not offered to the next, and frees up
     assert.equal(c.status, 200);
     const d = await post('/api/create-payment-intent', { testId: 'air', contact: { ...contact, email: 'sam@example.com' }, slotStart: SLOT });
     assert.equal(d.status, 200);
+  } finally { server.close(); }
+});
+
+test('areas on the website: the ZIP code decides the days, a far-away day cannot be paid for, and a booking in progress counts too', async () => {
+  const stripe = fakeStripe();
+  // Tuesday: a job in Rhinebeck at 1 PM. Wednesday: an "anytime" visit in Bridgeport (no set time, but he will be there).
+  const cal = { busy: [{ start: Date.parse(at('2026-12-08', '13:00')), end: Date.parse(at('2026-12-08', '14:00')) }], allDayEvents: [],
+    located: [{ start: Date.parse(at('2026-12-08', '13:00')), zip: '12572' }, { start: Date.parse(at('2026-12-09', '00:00')), zip: '06604' }] };
+  const { server, get, post } = await start({ stripe, calendar: async () => cal });
+  try {
+    const day = async (zip, date) => (await (await get('/api/availability' + (zip ? '?zip=' + zip : ''))).json()).days.find((d) => d.date === date);
+    assert.equal((await day('06830', '2026-12-08')).slots.length, 0);            // Greenwich customer: not on the Rhinebeck day
+    assert.equal((await day('06830', '2026-12-08')).otherArea, true);
+    assert.ok((await day('10506', '2026-12-08')).slots.length > 0);              // Bedford customer: fine
+    assert.equal((await day('10701', '2026-12-09')).slots.length, 0);            // Yonkers customer: not on the Bridgeport day
+    assert.equal((await day('06880', '2026-12-09')).slots.length, 15);           // Westport customer: fine, and the anytime visit blocks no times
+    assert.ok((await day('', '2026-12-08')).slots.length > 0);                   // no ZIP yet: nothing ruled out
+    // a Greenwich address cannot pay for a time on the Rhinebeck day, even by asking for it directly
+    const greenwich = { ...contact, address: { street1: '1 Field Point Rd', city: 'Greenwich', state: 'CT', zip: '06830' } };
+    assert.equal((await post('/api/create-payment-intent', { testId: 'air', contact: greenwich, slotStart: at('2026-12-08', '09:00') })).status, 409);
+    // a Danbury customer starts paying for Thursday: while they pay, a Yonkers customer is not offered Thursday
+    const danbury = { ...contact, email: 'dan@example.com', address: { street1: '5 Main St', city: 'Danbury', state: 'CT', zip: '06810' } };
+    assert.equal((await post('/api/create-payment-intent', { testId: 'air', contact: danbury, slotStart: at('2026-12-10', '09:00') })).status, 200);
+    assert.equal((await day('10701', '2026-12-10')).slots.length, 0);
+    assert.ok((await day('06877', '2026-12-10')).slots.length > 0);              // Ridgefield: same area, still offered (minus the held time)
   } finally { server.close(); }
 });
 

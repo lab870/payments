@@ -3,7 +3,8 @@
  *
  * The customer fills in ONE form on the website: test, name and address, appointment time, card.
  *
- *   1. GET  /api/availability           the free appointment times, read from the tester's Jobber calendar.
+ *   1. GET  /api/availability?zip=      the free appointment times, read from the tester's Jobber calendar. Days when
+ *                                       the tester is already booked too far from that ZIP code are left out.
  *   2. POST /api/create-payment-intent  the website posts the chosen test, the customer's details and the chosen
  *                                       time. The time is checked against Jobber again and held for 20 minutes,
  *                                       and a Stripe PaymentIntent is created on THE LAB's Stripe account
@@ -28,6 +29,7 @@ const { createJobberRequest, readCalendar } = require('./jobber');
 const { jobberConfigured, setOnRotated } = require('./jobber-auth');
 const { sendAlert, alertsConfigured } = require('./alerts');
 const { rules, buildDays, slotIsOpen, localParts, addDays } = require('./availability');
+const { areaForZip } = require('./zones');
 
 const TEST_PRICES = {
   air: { label: 'Certified Radon Air Testing', description: 'We deploy, collect, and analyze a certified Corentium or E-PERM radon test.', amountCents: 19500 },
@@ -127,7 +129,7 @@ function createApp({ stripe, fetchImpl = fetch, createRequest = createJobberRequ
   app.get('/api/health', (req, res) => res.json({ ok: true, jobber: !!jobberReady(), webhook: !!process.env.THE_LAB_STRIPE_WEBHOOK_SECRET }));
 
   // ------------------------------------------------------------- appointment times
-  // Times a customer is in the middle of paying for: { startMs, endMs, until, key }.
+  // Times a customer is in the middle of paying for: { startMs, endMs, until, key, zip }.
   let holds = [];
   const liveHolds = () => { const t = now(); holds = holds.filter((h) => h.until > t); return holds; };
   const releaseHold = (key) => { if (key) holds = holds.filter((h) => h.key !== key); };
@@ -140,14 +142,18 @@ function createApp({ stripe, fetchImpl = fetch, createRequest = createJobberRequ
     const r = rules();
     const from = new Date(t - 24 * 3600 * 1000).toISOString();
     const to = new Date(t + (r.maxDays + 2) * 24 * 3600 * 1000).toISOString();
-    const { busy, allDayEvents } = await calendar(from, to, { fetchImpl });
-    const value = { busy, blockedDays: (allDayEvents || []).map((iso) => localParts(iso, r.timezone).date) };
+    const { busy, allDayEvents, located } = await calendar(from, to, { fetchImpl });
+    const value = { busy, blockedDays: (allDayEvents || []).map((iso) => localParts(iso, r.timezone).date), located: located || [] };
     cache = { at: t, value };
     return value;
   }
-  const openOptions = async (opts) => {
+  // zip: the customer's ZIP code. Their area decides which days they are offered (see zones.js).
+  const openOptions = async (zip, opts) => {
     const cal = await calendarWindow(opts);
-    return { now: now(), busy: cal.busy.concat(liveHolds().map((h) => ({ start: h.startMs, end: h.endMs }))), blockedDays: cal.blockedDays };
+    const tz = rules().timezone;
+    const where = cal.located.concat(liveHolds().filter((h) => h.zip).map((h) => ({ start: h.startMs, zip: h.zip })))
+      .map((l) => ({ date: localParts(l.start, tz).date, area: areaForZip(l.zip) })).filter((l) => l.area);
+    return { now: now(), busy: cal.busy.concat(liveHolds().map((h) => ({ start: h.startMs, end: h.endMs }))), blockedDays: cal.blockedDays, area: areaForZip(zip), located: where };
   };
 
   app.get('/api/availability', rateLimit({ windowMs: 10 * 60 * 1000, max: 120 }), async (req, res) => {
@@ -155,7 +161,7 @@ function createApp({ stripe, fetchImpl = fetch, createRequest = createJobberRequ
     if (!jobberReady()) return res.status(503).json({ error: 'Online scheduling is not connected yet.' });
     try {
       const r = rules();
-      const days = buildDays({ ...(await openOptions()), r });
+      const days = buildDays({ ...(await openOptions(req.query.zip)), r });
       res.json({ timezone: r.timezone, durationMinutes: r.durationMinutes, days });
     } catch (err) {
       console.error('availability error', err);
@@ -181,7 +187,7 @@ function createApp({ stripe, fetchImpl = fetch, createRequest = createJobberRequ
       if (order.needsAppointment) {
         if (!jobberReady()) return res.status(503).json({ error: 'Online scheduling is not connected yet. Please call us to book.' });
         if (!body.slotStart) return res.status(400).json({ error: 'Please choose an appointment time.' });
-        slot = slotIsOpen(body.slotStart, { ...(await openOptions({ fresh: true })), r: rules() });
+        slot = slotIsOpen(body.slotStart, { ...(await openOptions(metadata.zip, { fresh: true })), r: rules() });
         if (!slot) return res.status(409).json({ error: 'slot_taken', message: 'That time was just taken. Please choose another time.' });
         metadata.slotStart = slot.start; metadata.slotEnd = slot.end;
         metadata.slotLabel = `${slot.dayLabel} at ${slot.label} (Eastern)`;
@@ -190,7 +196,7 @@ function createApp({ stripe, fetchImpl = fetch, createRequest = createJobberRequ
         amount: order.amountCents, currency: 'usd', description: order.label,
         receipt_email: metadata.email, metadata, payment_method_types: ['card'],   // cards only (Apple Pay and Google Pay count as cards)
       });
-      if (slot) holds.push({ key: intent.id, startMs: new Date(slot.start).getTime(), endMs: new Date(slot.end).getTime(), until: now() + HOLD_MS });
+      if (slot) holds.push({ key: intent.id, startMs: new Date(slot.start).getTime(), endMs: new Date(slot.end).getTime(), until: now() + HOLD_MS, zip: metadata.zip });
       res.json({ clientSecret: intent.client_secret, amountCents: order.amountCents, label: order.label, slotLabel: metadata.slotLabel || null });
     } catch (err) {
       console.error('create-payment-intent error', err);

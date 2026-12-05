@@ -103,12 +103,12 @@ test('mail-in order: a request with the kits and no appointment', async () => {
   assert.ok(!j.sent.some((s) => s.op === 'Team'));
 });
 
-test('reading the calendar: timed items are busy, an all-day event blocks its day, other all-day items are ignored', async () => {
+test('reading the calendar: timed items are busy, an all-day event blocks its day, other all-day items block no times, and addresses are picked up', async () => {
   fresh(); const j = fakeJobber({ calendarPages: [[
-    { __typename: 'Assessment', startAt: '2026-12-07T14:30:00Z', endAt: '2026-12-07T15:30:00Z', allDay: false },
+    { __typename: 'Assessment', startAt: '2026-12-07T14:30:00Z', endAt: '2026-12-07T15:30:00Z', allDay: false, property: { address: { postalCode: '10576' } } },
     { __typename: 'Visit', startAt: '2026-12-08T15:00:00Z', endAt: null, allDay: false, duration: 5400 },
     { __typename: 'Event', startAt: '2026-12-09T05:00:00Z', endAt: '2026-12-10T04:59:59Z', allDay: true },
-    { __typename: 'Visit', startAt: '2026-12-10T05:00:00Z', endAt: '2026-12-11T04:59:59Z', allDay: true },
+    { __typename: 'Visit', startAt: '2026-12-10T05:00:00Z', endAt: '2026-12-11T04:59:59Z', allDay: true, property: { address: { postalCode: '06604-1234' } } },
     { __typename: 'Task', startAt: null, endAt: null, allDay: false },
   ], [
     { __typename: 'Event', startAt: '2026-12-11T18:00:00Z', endAt: '2026-12-11T19:00:00Z', allDay: false },
@@ -120,6 +120,8 @@ test('reading the calendar: timed items are busy, an all-day event blocks its da
     { start: Date.parse('2026-12-11T18:00:00Z'), end: Date.parse('2026-12-11T19:00:00Z') },
   ]);
   assert.deepEqual(cal.allDayEvents, ['2026-12-09T05:00:00Z']);
+  // where he is due: the timed assessment in Pound Ridge and the anytime visit in Bridgeport
+  assert.deepEqual(cal.located, [{ start: Date.parse('2026-12-07T14:30:00Z'), zip: '10576' }, { start: Date.parse('2026-12-10T05:00:00Z'), zip: '06604' }]);
   const calls = j.sent.filter((s) => s.op === 'Calendar');
   assert.equal(calls.length, 2);                                             // followed the second page
   assert.deepEqual(calls[0].variables.filter, { assignedTo: ['U7'], occursWithin: { startAt: '2026-12-07T00:00:00Z', endAt: '2026-12-12T00:00:00Z' } });

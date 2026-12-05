@@ -53,18 +53,26 @@ async function teamMemberId(opts) {
 // ------------------------------------------------------------------ reading the calendar
 const CALENDAR = `query Calendar($filter: ScheduledItemsFilterAttributes!, $after: String) {
   scheduledItems(first: 100, after: $after, filter: $filter) {
-    nodes { __typename startAt endAt allDay duration }
+    nodes {
+      __typename startAt endAt allDay duration
+      ... on Assessment { property { address { postalCode } } }
+      ... on Visit { property { address { postalCode } } }
+      ... on Task { property { address { postalCode } } }
+      ... on Event { property { address { postalCode } } }
+    }
     pageInfo { hasNextPage endCursor }
   }
 }`;
 /**
- * Returns { busy: [{ start, end }] in milliseconds, allDayEvents: [ISO start] } for the tester between two instants.
+ * Returns { busy: [{ start, end }] in milliseconds, allDayEvents: [ISO start], located: [{ start, zip }] } for the
+ * tester between two instants. "located" is everything that has a property address, timed or not: it says where
+ * the tester is due that day.
  * Timed visits, assessments, tasks and events all count as busy. An all-day EVENT takes the whole day out;
  * other all-day items (an "anytime" visit, a reminder) do not block appointment times.
  */
 async function readCalendar(fromIso, toIso, opts = {}) {
   const id = await teamMemberId(opts);
-  const busy = []; const allDayEvents = [];
+  const busy = []; const allDayEvents = []; const located = [];
   let after = null;
   for (let page = 0; page < 10; page++) {
     const data = await gql(CALENDAR, { filter: { assignedTo: [id], occursWithin: { startAt: fromIso, endAt: toIso } }, after }, opts);
@@ -73,6 +81,8 @@ async function readCalendar(fromIso, toIso, opts = {}) {
       if (!n.startAt) continue;
       const start = new Date(n.startAt).getTime();
       if (Number.isNaN(start)) continue;
+      const zip = n.property && n.property.address && n.property.address.postalCode;
+      if (zip) located.push({ start, zip: String(zip).trim().slice(0, 5) });
       if (n.allDay) { if (n.__typename === 'Event') allDayEvents.push(n.startAt); continue; }
       let end = n.endAt ? new Date(n.endAt).getTime() : NaN;
       if (Number.isNaN(end) || end <= start) end = start + (n.duration > 0 ? n.duration * 1000 : 60 * 60 * 1000);
@@ -81,7 +91,7 @@ async function readCalendar(fromIso, toIso, opts = {}) {
     if (!conn.pageInfo || !conn.pageInfo.hasNextPage) break;
     after = conn.pageInfo.endCursor;
   }
-  return { busy, allDayEvents };
+  return { busy, allDayEvents, located };
 }
 
 // ------------------------------------------------------------------ clients and properties
