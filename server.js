@@ -188,7 +188,7 @@ function createApp({ stripe, fetchImpl = fetch, createRequest = createJobberRequ
       }
       const intent = await stripe.paymentIntents.create({
         amount: order.amountCents, currency: 'usd', description: order.label,
-        receipt_email: metadata.email, metadata, automatic_payment_methods: { enabled: true },
+        receipt_email: metadata.email, metadata, payment_method_types: ['card'],   // cards only (Apple Pay and Google Pay count as cards)
       });
       if (slot) holds.push({ key: intent.id, startMs: new Date(slot.start).getTime(), endMs: new Date(slot.end).getTime(), until: now() + HOLD_MS });
       res.json({ clientSecret: intent.client_secret, amountCents: order.amountCents, label: order.label, slotLabel: metadata.slotLabel || null });
