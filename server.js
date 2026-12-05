@@ -328,6 +328,8 @@ if (require.main === module) {
     if (!process.env.THE_LAB_STRIPE_WEBHOOK_SECRET) console.warn('WARNING: THE_LAB_STRIPE_WEBHOOK_SECRET is not set: paid bookings will not reach Jobber.');
     if (!jobberConfigured()) console.warn('WARNING: Jobber credentials are not set: no appointment times can be offered and paid bookings will not reach Jobber.');
     if (!alertsConfigured()) console.warn('WARNING: no alert channel is set (ALERT_WEBHOOK_URL or RESEND_API_KEY + ALERT_EMAIL_TO): nobody is told when a paid booking fails to reach Jobber.');
+    // One-off check that alerts reach a person: set ALERT_TEST_ON_START=true, let the server restart, look for the email, then remove the setting.
+    if (process.env.ALERT_TEST_ON_START === 'true') sendAlert('Test: booking alerts are working', 'This is a test from the lancedorfi.com booking server. If a customer ever pays online and the booking fails to reach Jobber, the alert will arrive like this one, with the customer and booking details.\n\nNo action is needed. (Sent because ALERT_TEST_ON_START is switched on; remove that setting on the server to stop these.)').catch(() => {});
   });
 }
 
