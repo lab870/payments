@@ -50,6 +50,19 @@ async function teamMemberId(opts) {
   return cachedTeamMember;
 }
 
+// Any team member by their full name in Jobber (the estimators). Looked up once and remembered.
+const membersByName = new Map();
+async function teamMemberIdByName(name, opts) {
+  const want = String(name || '').trim().toLowerCase();
+  if (!want) throw new Error('No team member name was given');
+  if (membersByName.has(want)) return membersByName.get(want);
+  const data = await gql('query Team { users(first: 100) { nodes { id name { full } } } }', {}, opts);
+  const hit = (data.users.nodes || []).find((u) => String(u.name && u.name.full).trim().toLowerCase() === want);
+  if (!hit) throw new Error(`No Jobber team member is called "${want}"`);
+  membersByName.set(want, hit.id);
+  return hit.id;
+}
+
 // ------------------------------------------------------------------ reading the calendar
 const CALENDAR = `query Calendar($filter: ScheduledItemsFilterAttributes!, $after: String) {
   scheduledItems(first: 100, after: $after, filter: $filter) {
@@ -71,7 +84,7 @@ const CALENDAR = `query Calendar($filter: ScheduledItemsFilterAttributes!, $afte
  * other all-day items (an "anytime" visit, a reminder) do not block appointment times.
  */
 async function readCalendar(fromIso, toIso, opts = {}) {
-  const id = await teamMemberId(opts);
+  const id = opts.teamMemberId || await teamMemberId(opts);   // opts.teamMemberId: someone other than the tester
   const busy = []; const allDayEvents = []; const located = [];
   let after = null;
   for (let page = 0; page < 10; page++) {
@@ -162,6 +175,8 @@ async function requestCreate(input, opts) {
 
 /**
  * booking: { label, name, firstName, lastName, email, phone, address: { street1, street2, city, state, zip },
+ *            title (optional, replaces "<label> (paid online)"), assignId (optional, instead of the tester),
+ *            instructions (optional, what shows on the calendar item; defaults to the summary),
  *            summary, lineItems: [{ name, description, quantity, unitPrice }], appointment: { start, end } | null }
  * Returns { requestId, noteAdded, scheduled, scheduleError, itemsAdded }. Throws only if no request could be created at all.
  *
@@ -171,7 +186,7 @@ async function requestCreate(input, opts) {
  */
 async function createJobberRequest(booking, opts = {}) {
   const { clientId, propertyId } = await clientAndProperty(booking, opts);
-  const title = `${booking.label} (paid online)`.slice(0, 250);
+  const title = String(booking.title || `${booking.label} (paid online)`).slice(0, 250);
   const base = { clientId, title, ...(propertyId ? { propertyId } : {}) };
   const lineItems = (booking.lineItems || []).map((li) => ({ name: li.name, description: li.description || '', quantity: li.quantity || 1, unitPrice: li.unitPrice, saveToProductsAndServices: false }));
   const startAt = booking.appointment && jobberDateTime(booking.appointment.start);
@@ -179,8 +194,8 @@ async function createJobberRequest(booking, opts = {}) {
   let assessment = null; let scheduleError = '';
   if (startAt && endAt) {
     let assign = [];
-    try { assign = [await teamMemberId(opts)]; } catch (e) { scheduleError = e && e.message; }
-    assessment = { instructions: String(booking.summary || '').slice(0, 2000), schedule: { startAt, endAt, ...(assign.length ? { teamMemberIdsToAssign: assign } : {}) } };
+    try { assign = [booking.assignId || await teamMemberId(opts)]; } catch (e) { scheduleError = e && e.message; }
+    assessment = { instructions: String(booking.instructions || booking.summary || '').slice(0, 2000), schedule: { startAt, endAt, ...(assign.length ? { teamMemberIdsToAssign: assign } : {}) } };
   }
   const attempts = [];
   if (assessment && lineItems.length) attempts.push({ input: { ...base, lineItems, assessment }, scheduled: true, itemsAdded: true });
@@ -200,4 +215,4 @@ async function createJobberRequest(booking, opts = {}) {
   return { requestId, noteAdded, scheduled: used.scheduled, scheduleError: used.scheduled ? '' : scheduleError, itemsAdded: used.itemsAdded };
 }
 
-module.exports = { createJobberRequest, readCalendar, jobberDateTime, teamMemberId, _reset: () => { cachedTeamMember = null; } };
+module.exports = { createJobberRequest, readCalendar, jobberDateTime, teamMemberId, teamMemberIdByName, _reset: () => { cachedTeamMember = null; membersByName.clear(); } };

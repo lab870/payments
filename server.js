@@ -25,11 +25,13 @@
  */
 const express = require('express');
 const cors = require('cors');
-const { createJobberRequest, readCalendar } = require('./jobber');
+const { createJobberRequest, readCalendar, teamMemberIdByName } = require('./jobber');
 const { jobberConfigured, setOnRotated } = require('./jobber-auth');
 const { sendAlert, alertsConfigured } = require('./alerts');
 const { rules, buildDays, slotIsOpen, localParts, addDays } = require('./availability');
 const { areaForZip } = require('./zones');
+const { mountEstimates } = require('./estimates');
+const { sendEmail, mailConfigured } = require('./mailer');
 
 const TEST_PRICES = {
   air: { label: 'Certified Radon Air Testing', description: 'We deploy, collect, and analyze a certified Corentium or E-PERM radon test.', amountCents: 19500 },
@@ -116,7 +118,7 @@ function rateLimit({ windowMs, max }) {
 const esc = (s) => String(s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 const page = (title, body) => `<!doctype html><html><head><meta charset="utf-8"><meta name="robots" content="noindex"><title>${esc(title)}</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:720px;margin:48px auto;padding:0 20px;color:#1f2933}code,textarea{font:14px ui-monospace,monospace}textarea{width:100%;height:120px;padding:10px;box-sizing:border-box}h1{font-size:24px}</style></head><body><h1>${esc(title)}</h1>${body}</body></html>`;
 
-function createApp({ stripe, fetchImpl = fetch, createRequest = createJobberRequest, calendar = readCalendar, alert = sendAlert, now = () => Date.now(), jobberReady = jobberConfigured } = {}) {
+function createApp({ stripe, fetchImpl = fetch, createRequest = createJobberRequest, calendar = readCalendar, alert = sendAlert, now = () => Date.now(), jobberReady = jobberConfigured, mail = sendEmail, mailReady = mailConfigured, teamMember = teamMemberIdByName } = {}) {
   const app = express();
   app.set('trust proxy', 1);
 
@@ -319,6 +321,9 @@ function createApp({ stripe, fetchImpl = fetch, createRequest = createJobberRequ
     }
   });
 
+  // ------------------------------------------------------------- free estimates (no payment): see estimates.js
+  mountEstimates(app, { fetchImpl, createRequest, calendar, alert, now, jobberReady, rateLimit, mail, mailReady, teamMember });
+
   return app;
 }
 
@@ -333,6 +338,8 @@ if (require.main === module) {
     console.log(`Listening on ${port} — Stripe ${/^sk_live_/.test(key) ? 'LIVE' : 'TEST'} mode`);
     if (!process.env.THE_LAB_STRIPE_WEBHOOK_SECRET) console.warn('WARNING: THE_LAB_STRIPE_WEBHOOK_SECRET is not set: paid bookings will not reach Jobber.');
     if (!jobberConfigured()) console.warn('WARNING: Jobber credentials are not set: no appointment times can be offered and paid bookings will not reach Jobber.');
+    if (!process.env.ESTIMATOR_CT_NAME || !process.env.ESTIMATOR_NY_NAME) console.warn('WARNING: ESTIMATOR_CT_NAME and ESTIMATOR_NY_NAME are not both set: free estimates cannot be booked on the website.');
+    if (!mailConfigured()) console.warn('WARNING: BOOKING_EMAIL_FROM is not set: customers get no confirmation email for estimates (the office notice goes out as an alert instead).');
     if (!alertsConfigured()) console.warn('WARNING: no alert channel is set (ALERT_WEBHOOK_URL or RESEND_API_KEY + ALERT_EMAIL_TO): nobody is told when a paid booking fails to reach Jobber.');
     // One-off check that alerts reach a person: set ALERT_TEST_ON_START=true, let the server restart, look for the email, then remove the setting.
     if (process.env.ALERT_TEST_ON_START === 'true') sendAlert('Test: booking alerts are working', 'This is a test from the lancedorfi.com booking server. If a customer ever pays online and the booking fails to reach Jobber, the alert will arrive like this one, with the customer and booking details.\n\nNo action is needed. (Sent because ALERT_TEST_ON_START is switched on; remove that setting on the server to stop these.)').catch(() => {});

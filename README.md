@@ -15,7 +15,7 @@ A customer who pays is never silently lost. If Jobber cannot be reached after a 
 1. **Hosting.** Run this on an always-on plan. On Render that means a paid instance (the free tier sleeps after 15 minutes, which makes the first customer wait up to a minute and can make Stripe's call time out).
 2. **Stripe keys.** In the hosting dashboard set `THE_LAB_STRIPE_SECRET_KEY` to The Lab's live secret key (`sk_live_...`). In the website's `site-config.js` set `stripePublishableKey` to the matching live publishable key (`pk_live_...`), then rebuild the site.
 3. **Stripe webhook.** In Stripe (live mode) go to Developers > Webhooks > Add endpoint. URL: `https://<this server>/api/webhook`. Event: `payment_intent.succeeded`. Copy the signing secret into `THE_LAB_STRIPE_WEBHOOK_SECRET`.
-4. **Jobber.** In the Jobber Developer Center the app is "Lance Dorfi Website Booking" (scopes: clients read/write, requests read/write, scheduled items read/write, users read; refresh token rotation OFF; callback URL `https://<this server>/api/jobber/callback`). Save `JOBBER_CLIENT_ID` and `JOBBER_CLIENT_SECRET` on the server, then open `https://<this server>/api/jobber/connect` in a browser while logged in to Jobber as an admin and press Allow Access. The page that follows shows the refresh token once: save it as `JOBBER_REFRESH_TOKEN`. Until all three are saved the website shows no appointment times and asks customers to call.
+4. **Jobber.** In the Jobber Developer Center the app is "Lance Dorfi Website Booking" (scopes: clients read/write, requests read/write, scheduled items read/write, users read; refresh token rotation OFF; callback URL `https://<this server>/api/jobber/callback`). Save `JOBBER_CLIENT_ID` and `JOBBER_CLIENT_SECRET` on the server, then open `https://<this server>/api/jobber/connect` in a browser while logged in to Jobber as an admin and press Allow Access. The page that follows shows the refresh token once: save it as `JOBBER_REFRESH_TOKEN`. Until all three are saved the website shows no appointment times and asks customers to call. **Do not use "Test in GraphiQL" in the Jobber Developer Center for this app once it is live:** it authorizes the app again, which cancels the refresh token the server is using. If that happens (the log says "The provided refresh token is not valid"), remove `JOBBER_REFRESH_TOKEN`, let the server restart, and repeat the connect step.
 5. **Appointment rules.** Defaults: Monday to Friday, starts every 30 minutes from 9:00 AM to 4:00 PM Eastern, 60 minutes each, at least 24 hours' notice, up to 60 days ahead, never on `BOOKING_BLOCKED_DATES`, never overlapping anything timed on the tester's Jobber calendar (with 30 minutes of travel time kept free either side), and never on a day with an all-day Event on it. Days are also grouped by area: once something with an address is on the tester's calendar for a day, that day is only offered to customers in the same or a neighbouring area. The areas and which ones count as neighbours are in `zones.js`. The tester is the Jobber team member named in `JOBBER_TEAM_MEMBER_NAME` (required: their full name exactly as it appears in Jobber). All of these are settings in `env.example.txt`.
 6. **Alerts.** Set `ALERT_WEBHOOK_URL` (Slack, Zapier or Make) and/or `RESEND_API_KEY` + `ALERT_EMAIL_TO`. Without one of these nobody is told when a booking fails to reach Jobber.
 7. **Allowed websites.** `ALLOWED_ORIGINS` defaults to `https://lancedorfi.com,https://www.lancedorfi.com`. Add the staging address while testing.
@@ -32,6 +32,15 @@ curl -X POST https://<this server>/api/admin/retry \
   -H "Content-Type: application/json" -H "x-admin-token: <ADMIN_TOKEN>" \
   -d '{"paymentIntentId":"pi_..."}'
 ```
+
+## Free estimates (no payment)
+
+`estimates.js` adds the estimate booking form's two endpoints. The customer picks in-person or virtual on the website; the booking goes into Jobber titled with the type ("VIRTUAL estimate - Name"), on the calendar of the estimator for that state, and the office and the customer each get an email written for that type. Jobber's own form cannot do either.
+
+- Set `ESTIMATOR_CT_NAME` and `ESTIMATOR_NY_NAME` on the server (full names as in Jobber). Until both are set, the website says online scheduling is not connected.
+- Customer confirmations need `BOOKING_EMAIL_FROM`, an address on a domain verified in Resend. Until it is set, the office notice still goes out through the alert channel and the website shows the confirmation on screen.
+- `ESTIMATE_NOTIFY_TO` is who in the office is told about each new estimate.
+- Times offered mirror the old Jobber forms: weekdays, every 30 minutes from 8:00 to 4:30, 30 minutes long, a 30-minute gap around anything else on that person's calendar, never today. See `env.example.txt` to change them.
 
 ## Prices
 
