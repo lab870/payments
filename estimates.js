@@ -22,6 +22,9 @@
  *   30-minute gap around anything else on the calendar [ESTIMATE_BUFFER_MINUTES], never today, up to 60 days
  *   ahead [ESTIMATE_MAX_DAYS], never on BOOKING_BLOCKED_DATES. These mirror the old Jobber booking forms.
  *
+ * Attachments: the customer can attach up to 3 files (radon report or photos: PDF, JPG, PNG, HEIC, WEBP; 8 MB each).
+ * They are forwarded to the office as attachments on the office notice and named in the Jobber request.
+ *
  * Emails:
  *   the customer gets a confirmation when BOOKING_EMAIL_FROM is set (see mailer.js);
  *   the office gets a notice at ESTIMATE_NOTIFY_TO (comma-separated). Without it, or until BOOKING_EMAIL_FROM
@@ -46,6 +49,9 @@ const QUESTIONS = [
   ['details', 'Other details'],
   ['heardFrom', 'Heard about us from'],
 ];
+const MAX_FILES = 3;
+const MAX_FILE_BYTES = 8 * 1024 * 1024;
+const FILE_TYPES = /\.(pdf|jpe?g|png|heic|heif|webp)$/i;
 const clip = (v, n = 300) => String(v == null ? '' : v).replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, ' / ').trim().slice(0, n);
 const num = (v, d) => { const n = parseInt(v, 10); return Number.isFinite(n) ? n : d; };
 const hm = (v, d) => { const m = /^(\d{1,2}):(\d{2})$/.exec(String(v || '')); return m ? parseInt(m[1], 10) * 60 + parseInt(m[2], 10) : d; };
@@ -84,6 +90,24 @@ function requestUrl(encodedId) {
   } catch (e) { return ''; }
 }
 
+// The files the customer attached: [{ name, data }] with data in base64 (a "data:...;base64," prefix is allowed).
+function readFiles(list) {
+  const files = []; const problems = [];
+  if (list == null) return { files, problems };
+  if (!Array.isArray(list)) return { files, problems: ['the attachments could not be read'] };
+  if (list.length > MAX_FILES) problems.push(`no more than ${MAX_FILES} attachments`);
+  for (const f of list.slice(0, MAX_FILES)) {
+    const name = String((f && f.name) || '').replace(/[^\w.\- ()]+/g, '_').replace(/^\.+/, '').slice(-80) || 'attachment';
+    const data = String((f && f.data) || '').replace(/^data:[^,]*,/, '').replace(/\s+/g, '');
+    if (!FILE_TYPES.test(name)) { problems.push(`"${name}" as a PDF, JPG, PNG, HEIC or WEBP file`); continue; }
+    if (!data || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) { problems.push(`"${name}" again (it did not upload properly)`); continue; }
+    const bytes = Math.floor(data.length * 3 / 4);
+    if (bytes > MAX_FILE_BYTES) { problems.push(`"${name}" smaller than 8 MB`); continue; }
+    files.push({ filename: name, content: data, bytes });
+  }
+  return { files, problems };
+}
+
 function readBooking(body) {
   const b = body || {}; const a = b.address || {}; const q = b.answers || {};
   const type = b.type === 'virtual' ? 'virtual' : (b.type === 'inperson' ? 'inperson' : '');
@@ -94,6 +118,8 @@ function readBooking(body) {
     address: { street1: clip(a.street1, 150), street2: clip(a.street2, 80), city: clip(a.city, 80), state, zip: clip(a.zip, 10) },
     answers: Object.fromEntries(QUESTIONS.map(([k]) => [k, clip(q[k], k === 'details' ? 1200 : 120)])),
   };
+  const { files, problems } = readFiles(b.files);
+  booking.files = files;
   const missing = [];
   if (!type) missing.push('the type of estimate');
   if (!booking.firstName) missing.push('first name');
@@ -106,10 +132,12 @@ function readBooking(body) {
   if (!/^\d{5}/.test(booking.address.zip)) missing.push('ZIP code');
   if (!booking.answers.radonLevel) missing.push('your radon levels');
   if (Number.isNaN(new Date(booking.start).getTime())) missing.push('an appointment time');
+  missing.push(...problems);
   return { booking, missing };
 }
 
 const answerLines = (answers) => QUESTIONS.filter(([k]) => answers[k]).map(([k, label]) => `${label}: ${answers[k]}`);
+const fileLine = (files) => (files && files.length ? `${files.length} file${files.length === 1 ? '' : 's'} (${files.map((f) => f.filename).join(', ')})` : '');
 const addressLine = (a) => [a.street1, a.street2, a.city, `${a.state} ${a.zip}`.trim()].filter(Boolean).join(', ');
 
 function customerEmail(b, when) {
@@ -128,7 +156,7 @@ function customerEmail(b, when) {
       'We will call or text you when we are on the way. The visit takes about 30 minutes.',
     );
   }
-  lines.push('', 'If you have a radon test report, reply to this email and attach it.', '', 'Need to change or cancel? Reply to this email or call (914) 600-8044.', '', 'Thank you,', 'Lance Dorfi', 'The Radon Specialists');
+  lines.push('', b.files && b.files.length ? `We received the ${b.files.length === 1 ? 'file' : `${b.files.length} files`} you attached.` : 'If you have a radon test report, reply to this email and attach it.', '', 'Need to change or cancel? Reply to this email or call (914) 600-8044.', '', 'Thank you,', 'Lance Dorfi', 'The Radon Specialists');
   return {
     subject: b.type === 'virtual' ? `Your virtual radon estimate: ${when.day} at ${when.time}` : `Your radon estimate at home: ${when.day} at ${when.time}`,
     text: lines.join('\n'),
@@ -146,6 +174,7 @@ function staffEmail(b, when, who, result) {
     `Customer: ${b.firstName} ${b.lastName}`, `Phone: ${b.phone}`, `Email: ${b.email}`, `Property: ${addressLine(b.address)}`,
     '', ...answerLines(b.answers),
   ];
+  if (b.files && b.files.length) lines.push('', `Attached to this email by the customer: ${fileLine(b.files)}`);
   const url = result && requestUrl(result.requestId);
   if (url) lines.push('', `In Jobber: ${url}`);
   if (result && !result.scheduled) lines.push('', 'ATTENTION: Jobber accepted the request but NOT the time. Please schedule it by hand at the time above.');
@@ -206,7 +235,7 @@ function mountEstimates(app, { fetchImpl, createRequest, calendar, alert, now, j
     }
   });
 
-  app.post('/api/estimate/book', rateLimit({ windowMs: 10 * 60 * 1000, max: 12 }), express.json({ limit: '20kb' }), async (req, res) => {
+  app.post('/api/estimate/book', rateLimit({ windowMs: 10 * 60 * 1000, max: 12 }), express.json({ limit: '36mb' }), async (req, res) => {
     res.set('Cache-Control', 'no-store');
     // A field people never see. Only a bot fills it in: say thanks and do nothing.
     if (req.body && String(req.body.company_website || '').trim()) return res.json({ ok: true });
@@ -232,7 +261,7 @@ function mountEstimates(app, { fetchImpl, createRequest, calendar, alert, now, j
       const when = { day: dayLabel(local.date), time: timeLabel(local.minutes), short: dayLabel(local.date).replace(/^(\w{3})\w*, (\w{3})\w* (\d+), \d+$/, '$1 $2 $3') };
       const t = TYPES[b.type];
       const headline = b.type === 'virtual' ? 'VIRTUAL ESTIMATE: video call (FaceTime or Google Meet). Do not drive to the house.' : 'IN-PERSON ESTIMATE at the home.';
-      const summary = [headline, `Booked on the website for ${when.day} at ${when.time}.`, `${b.firstName} ${b.lastName} / ${b.phone} / ${b.email}`, addressLine(b.address), ...answerLines(b.answers)].join('\n');
+      const summary = [headline, `Booked on the website for ${when.day} at ${when.time}.`, `${b.firstName} ${b.lastName} / ${b.phone} / ${b.email}`, addressLine(b.address), ...answerLines(b.answers), ...(b.files.length ? [`Customer attached ${fileLine(b.files)}: sent to the office with the booking email.`] : [])].join('\n');
       let result;
       try {
         result = await createRequest({
@@ -253,16 +282,16 @@ function mountEstimates(app, { fetchImpl, createRequest, calendar, alert, now, j
       const staff = staffEmail(b, when, who, result);
       const staffTo = String(process.env.ESTIMATE_NOTIFY_TO || '').split(',').map((s) => s.trim()).filter(Boolean);
       let staffSent = false; let customerSent = false;
-      if (mailReady() && staffTo.length) staffSent = await mail({ to: staffTo, subject: staff.subject, text: staff.text, replyTo: b.email }, { fetchImpl }).catch(() => false);
-      if (!staffSent || !result.scheduled) await alert(staff.subject, staff.text).catch(() => {});
+      if (mailReady() && staffTo.length) staffSent = await mail({ to: staffTo, subject: staff.subject, text: staff.text, replyTo: b.email, attachments: b.files }, { fetchImpl }).catch(() => false);
+      if (!staffSent || !result.scheduled) await alert(staff.subject, staff.text + (b.files.length && !staffSent ? '\n\nATTENTION: the files the customer attached could NOT be forwarded. Please ask the customer to email them.' : '')).catch(() => {});
       if (mailReady()) {
         const c = customerEmail(b, when);
         customerSent = await mail({ to: [b.email], subject: c.subject, text: c.text }, { fetchImpl }).catch(() => false);
         if (!customerSent) await alert('A customer did not get their estimate confirmation email', `${staff.subject}\n\nThe booking itself is in Jobber. Please confirm with the customer at ${b.email} or ${b.phone}.`).catch(() => {});
       }
-      res.json({ ok: true, type: b.type, start: new Date(startMs).toISOString(), day: when.day, time: when.time, emailed: !!customerSent });
+      res.json({ ok: true, type: b.type, start: new Date(startMs).toISOString(), day: when.day, time: when.time, emailed: !!customerSent, files: b.files.length });
     } finally { inFlight.delete(key); }
   });
 }
 
-module.exports = { mountEstimates, estimateRules, readBooking, customerEmail, staffEmail, candidates, requestUrl, TYPES };
+module.exports = { mountEstimates, estimateRules, readBooking, readFiles, customerEmail, staffEmail, candidates, requestUrl, TYPES };

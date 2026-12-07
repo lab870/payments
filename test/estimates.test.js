@@ -211,3 +211,46 @@ test('small pieces', () => {
   const c = customerEmail(readBooking(body({ type: 'inperson' })).booking, { day: 'Tuesday, December 8, 2026', time: '10:00 AM' });
   assert.match(c.text, /^Hi Pat,/);
 });
+
+test('attachments: forwarded to the office, named in Jobber, acknowledged to the customer', async () => {
+  const s = await start();
+  const pdf = Buffer.from('%PDF-1.4 pretend report').toString('base64');
+  const jpg = 'data:image/jpeg;base64,' + Buffer.from('pretend photo').toString('base64');
+  const r = await s.post('/api/estimate/book', body({ files: [{ name: 'Radon Report (2026).pdf', data: pdf }, { name: '../../etc/photo one.JPG', data: jpg }] }));
+  const j = await r.json();
+  assert.equal(r.status, 200); assert.equal(j.files, 2);
+  const [staff, cust] = s.mails;
+  assert.deepEqual(staff.attachments.map((a) => a.filename), ['Radon Report (2026).pdf', '_.._etc_photo one.JPG']);
+  assert.equal(staff.attachments[0].content, pdf);
+  assert.equal(Buffer.from(staff.attachments[1].content, 'base64').toString(), 'pretend photo');
+  assert.match(staff.text, /Attached to this email by the customer: 2 files \(Radon Report \(2026\)\.pdf, /);
+  assert.equal(cust.attachments, undefined);
+  assert.match(cust.text, /We received the 2 files you attached\./);
+  assert.doesNotMatch(cust.text, /reply to this email and attach it/);
+  assert.match(s.created[0].instructions, /Customer attached 2 files \(Radon Report \(2026\)\.pdf/);
+  s.server.close();
+});
+
+test('attachments: wrong type, too big, too many or broken are refused by name and nothing is booked', async () => {
+  const s = await start();
+  const ok = Buffer.from('x').toString('base64');
+  let r = await s.post('/api/estimate/book', body({ files: [{ name: 'virus.exe', data: ok }] }));
+  assert.equal(r.status, 400); assert.match((await r.json()).error, /"virus\.exe" as a PDF, JPG, PNG, HEIC or WEBP file/);
+  r = await s.post('/api/estimate/book', body({ files: [{ name: 'big.pdf', data: 'A'.repeat(12 * 1024 * 1024) }] }));
+  assert.equal(r.status, 400); assert.match((await r.json()).error, /"big\.pdf" smaller than 8 MB/);
+  r = await s.post('/api/estimate/book', body({ files: [1, 2, 3, 4].map((n) => ({ name: `r${n}.pdf`, data: ok })) }));
+  assert.equal(r.status, 400); assert.match((await r.json()).error, /no more than 3 attachments/);
+  r = await s.post('/api/estimate/book', body({ files: [{ name: 'r.pdf', data: 'not base64 !!' }] }));
+  assert.equal(r.status, 400);
+  assert.equal(s.created.length, 0);
+  s.server.close();
+});
+
+test('attachments when the office email cannot be sent: the alert says the files were not forwarded', async () => {
+  const s = await start({ mail: async (m) => !m.attachments });          // the office notice fails, the customer one goes
+  const r = await s.post('/api/estimate/book', body({ files: [{ name: 'r.pdf', data: Buffer.from('x').toString('base64') }] }));
+  assert.equal(r.status, 200);
+  assert.equal(s.alerts.length, 1);
+  assert.match(s.alerts[0].details, /could NOT be forwarded/);
+  s.server.close();
+});
